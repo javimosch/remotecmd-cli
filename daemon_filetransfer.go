@@ -31,6 +31,8 @@ type fileReassembly struct {
 	parallel       bool     // parallel stream mode — use seek writes
 	chunksReceived int      // count of chunks written (for parallel completion)
 	totalChunks    int      // total expected chunks (for parallel completion)
+	parallelStreams int     // how many streams make up this parallel transfer
+	streamsFinished int     // how many of them have reported their final chunk
 	writeMu        sync.Mutex // protects fileWriter seeks for parallel writes
 }
 
@@ -98,13 +100,22 @@ func (td *TargetDaemon) beginChunkedTransfer(msg *Message) {
 		mode:           msg.Mode,
 		src:            msg.SrcPath,
 		dst:            msg.DstPath,
+		id:             msg.ID,
 		chunkSizeBytes: msg.ChunkSizeBytes,
 		totalChunks:    msg.TotalChunks,
+		parallelStreams: msg.ParallelStreams,
 	}
 	// Parallel stream mode: multiple connections send chunks for the same file.
 	// Use a shared file writer with seek-based writes, keyed by dst path.
 	if msg.ParallelStreams > 1 && msg.Mode == "scp" {
 		r.parallel = true
+		// All streams of one parallel transfer share the same transfer ID, so
+		// every stream's init arrives here with an identical key. Keep the
+		// first entry — it owns the shared writer and the chunk counters that
+		// decide completion; overwriting it would lose both.
+		if existing, ok := td.reassembly[msg.ID]; ok && existing.parallel {
+			return
+		}
 		// Check if we already opened the file for a previous parallel stream
 		// with the same dst path.
 		for _, existing := range td.reassembly {
@@ -241,6 +252,16 @@ func (td *TargetDaemon) writeChunkData(r *fileReassembly, data []byte) {
 				r.buf.Write(data)
 				return
 			}
+			r.chunksReceived++
+			// Close the writer the moment the last chunk lands. fd lifetime
+			// must not depend on the stream-final ordering in finishReassembly:
+			// the file stays open for writing otherwise, and an os.Create'd
+			// (O_RDWR) destination that is a binary cannot be executed —
+			// ETXTBSY, found by cell's multi-host matrix 2026-11-30.
+			if r.chunksReceived >= r.totalChunks && r.fileWriter != nil {
+				r.fileWriter.Close()
+				r.fileWriter = nil
+			}
 			r.writeMu.Unlock()
 		} else {
 			// Sequential mode: just append
@@ -265,18 +286,23 @@ func (td *TargetDaemon) closeFileWriter(r *fileReassembly) {
 
 // finishReassembly writes the reassembled payload to disk and sends the result.
 func (td *TargetDaemon) finishReassembly(r *fileReassembly) {
-	td.dropReassembly(r.id)
-
-	var totalBytes int64
 	if r.parallel {
-		// Parallel mode: don't close the file here — it's shared across streams.
-		// Just send the result for this stream. The file was pre-allocated.
-		// The file will be closed when the daemon process exits or when
-		// a subsequent non-parallel transfer reuses the dst path.
+		// Parallel mode: the shared writer is closed by writeChunkData when
+		// the last chunk lands — never here, because streams finish in any
+		// order. Dropping the reassembly entry on the first stream-final made
+		// the other streams' trailing chunks error as unknown transfers, so
+		// the entry lives until every stream has reported its final chunk.
+		r.streamsFinished++
+		if r.parallelStreams > 0 && r.streamsFinished >= r.parallelStreams {
+			td.dropReassembly(r.id)
+		}
 		log.Printf("Parallel stream completed (id=%s): %s -> %s", r.id, r.src, r.dst)
 		td.send(stampVersion(&Message{Type: "file_transfer_result", ID: r.id, OK: boolPtr(true)}))
 		return
 	}
+	td.dropReassembly(r.id)
+
+	var totalBytes int64
 	if r.fileWriter != nil {
 		// scp streaming mode — file is already written, just close
 		stat, _ := r.fileWriter.Stat()
