@@ -4,11 +4,12 @@ import "strings"
 
 // Exit codes for script-friendly error handling.
 // Scripts can check these codes to determine what went wrong:
-//   exit 0 = all good
-//   exit 1 = one or more targets returned errors
-//   exit 2 = can't connect to relay
-//   exit 3 = bad arguments / missing config
-//   exit 4 = unexpected internal error
+//
+//	exit 0 = all good
+//	exit 1 = one or more targets returned errors
+//	exit 2 = can't connect to relay
+//	exit 3 = bad arguments / missing config
+//	exit 4 = unexpected internal error
 const (
 	ExitSuccess     = 0
 	ExitExecError   = 1
@@ -42,24 +43,29 @@ func classifyError(err error) int {
 	}
 }
 
+// A signal or an out-of-range code must not wrap to a successful shell status.
+func commandExit(result *Message) int {
+	if result == nil {
+		return ExitExecError
+	}
+	if result.ExitCode > 0 && result.ExitCode <= 255 {
+		return result.ExitCode
+	}
+	if result.ExitCode != 0 || result.Error != "" || result.OK == nil || !*result.OK {
+		return ExitExecError
+	}
+	return ExitSuccess
+}
+
 // multiExecExit determines exit code from a multi-target result.
 func multiExecExit(result *Message) int {
 	if result == nil || result.Results == nil {
 		return ExitRelayError
 	}
-	hasFailure := false
 	for _, r := range result.Results {
-		if r.Error != "" || (r.OK != nil && !*r.OK) {
-			hasFailure = true
-			break
+		if commandExit(r) != ExitSuccess {
+			return ExitExecError
 		}
-		if r.ExitCode != 0 {
-			hasFailure = true
-			break
-		}
-	}
-	if hasFailure {
-		return ExitExecError
 	}
 	return ExitSuccess
 }
