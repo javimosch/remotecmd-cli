@@ -22,10 +22,10 @@ type catalogCommand struct {
 func helpCatalog() map[string]any {
 	c := map[string]catalogCommand{
 		"exec": {Args: nil, Auth: true,
-			Flags:   []string{"--target <name>", "--targets <t1,t2,...>", "--group <name>", "--cmd <command>", "--timeout <s>", "--stream", "--parallel <n>", "--format json|table"},
+			Flags:   []string{"--target <name>", "--targets <t1,t2,...>", "--group <name>", "--cmd <command>", "--timeout <s>", "--stream", "--propagate-exit", "--parallel <n>", "--format json|table"},
 			Summary: "run a command on one target, a list, or a group"},
 		"--target": {Args: nil, Auth: true,
-			Flags:   []string{"--target <name>", "--cmd <command>", "--timeout <s>", "--stream"},
+			Flags:   []string{"--target <name>", "--cmd <command>", "--timeout <s>", "--stream", "--propagate-exit"},
 			Summary: "legacy single-target form: remotecmd-cli --target <name> --cmd <command>"},
 		"cp": {Args: nil, Auth: true,
 			Flags:   []string{"--target <name>", "--src <path>", "--dst <path>", "--stream"},
