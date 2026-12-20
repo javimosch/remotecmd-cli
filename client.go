@@ -1,11 +1,11 @@
 package main
 
 import (
-	"strings"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -15,17 +15,22 @@ func handleExec(target, cmd string, timeout int, stream bool) error {
 
 // handleExecWithStdin is like handleExec but pipes stdinData to the remote command.
 func handleExecWithStdin(target, cmd string, timeout int, stream bool, stdinData []byte) error {
+	_, err := runExec(target, cmd, timeout, stream, stdinData)
+	return err
+}
+
+func runExec(target, cmd string, timeout int, stream bool, stdinData []byte) (int, error) {
 	cfg, err := loadConfig()
 	if err != nil {
-		return fmt.Errorf("load config: %w", err)
+		return 0, fmt.Errorf("load config: %w", err)
 	}
 	if cfg.Relay.URL == "" {
-		return fmt.Errorf("relay not configured. Run: remotecmd-cli set-relay --url <url> --name <name>")
+		return 0, fmt.Errorf("relay not configured. Run: remotecmd-cli set-relay --url <url> --name <name>")
 	}
 
 	tgt, ok := cfg.Targets[target]
 	if !ok {
-		return fmt.Errorf("unknown target %q. Run: remotecmd-cli add-target --name %s --token <token>", target, target)
+		return 0, fmt.Errorf("unknown target %q. Run: remotecmd-cli add-target --name %s --token <token>", target, target)
 	}
 	if len(stdinData) > 0 {
 		warnIfDaemonTooOld(target, "stdin", "the piped stdin will be ignored")
@@ -34,7 +39,7 @@ func handleExecWithStdin(target, cmd string, timeout int, stream bool, stdinData
 	u := wsURL(cfg.Relay.URL)
 	conn, _, err := dialRelay(u)
 	if err != nil {
-		return fmt.Errorf("connect to relay: %w", err)
+		return 0, fmt.Errorf("connect to relay: %w", err)
 	}
 	defer conn.Close()
 
@@ -58,7 +63,7 @@ func handleExecWithStdin(target, cmd string, timeout int, stream bool, stdinData
 	}
 
 	if err := conn.WriteJSON(req); err != nil {
-		return fmt.Errorf("send request: %w", err)
+		return 0, fmt.Errorf("send request: %w", err)
 	}
 
 	resultCh := make(chan *Message, 1)
@@ -99,8 +104,8 @@ func handleExecWithStdin(target, cmd string, timeout int, stream bool, stdinData
 			case "stream_end", "result":
 				if stream {
 					emitProgress("complete", map[string]interface{}{
-						"ok":         msg.OK,
-						"exit_code":  msg.ExitCode,
+						"ok":        msg.OK,
+						"exit_code": msg.ExitCode,
 						"duration":  msg.DurationMs,
 					})
 				}
@@ -115,21 +120,21 @@ func handleExecWithStdin(target, cmd string, timeout int, stream bool, stdinData
 		// The relay refusing us is a configuration problem, not a command
 		// result (whose ok:false the legacy contract prints with exit 0).
 		if result.OK != nil && !*result.OK && strings.Contains(result.Error, "authentication required") {
-			return fmt.Errorf("relay: %s", result.Error)
+			return 0, fmt.Errorf("relay: %s", result.Error)
 		}
 		noteDaemonVersion(target, result.DaemonVersion)
 		if result.Type == "result" || !stream {
-			out, _ := json.MarshalIndent(result, "", "  ")
+			out, _ := json.MarshalIndent(commandJSON(result), "", "  ")
 			fmt.Println(string(out))
 		}
-		return nil
+		return commandExit(result), nil
 	case err := <-errCh:
-		return err
+		return 0, err
 	case <-time.After(time.Duration(timeout+5) * time.Second):
 		if stream {
 			emitProgress("timeout", map[string]interface{}{})
 		}
-		return fmt.Errorf("timed out waiting for response from %q", target)
+		return 0, fmt.Errorf("timed out waiting for response from %q", target)
 	}
 }
 
@@ -285,9 +290,14 @@ func multiExecRaw(resolvedTargets []string, tokens map[string]string, cmd string
 }
 
 func handleMultiExec(targets []string, cmd string, timeout int, format string) error {
+	_, err := runMultiExec(targets, cmd, timeout, format)
+	return err
+}
+
+func runMultiExec(targets []string, cmd string, timeout int, format string) (int, error) {
 	resolvedTargets, tokens, err := resolveRelayTargets(targets)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	result, err := multiExecRaw(resolvedTargets, tokens, cmd, timeout)
@@ -299,19 +309,19 @@ func handleMultiExec(targets []string, cmd string, timeout int, format string) e
 		}
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	hasFailure := false
 	if format == "json" {
-		out, _ := json.MarshalIndent(result, "", "  ")
+		out, _ := json.MarshalIndent(multiCommandJSON(result), "", "  ")
 		fmt.Println(string(out))
 	} else {
 		fmt.Printf("%-20s | %-6s | %s\n", "TARGET", "STATUS", "OUTPUT/ERROR")
 		fmt.Println("---------------------|--------|----------------------------------------")
 		for _, target := range resolvedTargets {
-			r, ok := result.Results[target]
-			if !ok {
+			r := result.Results[target]
+			if r == nil {
 				fmt.Printf("%-20s | %-6s | %s\n", target, "N/A", "no result")
 				hasFailure = true
 				continue
@@ -321,7 +331,11 @@ func handleMultiExec(targets []string, cmd string, timeout int, format string) e
 				if len(out) > 60 {
 					out = out[:60] + "..."
 				}
-				fmt.Printf("%-20s | %-6s | %s\n", target, "OK", out)
+				status := "OK"
+				if r.ExitCode != 0 {
+					status = fmt.Sprintf("EXIT %d", r.ExitCode)
+				}
+				fmt.Printf("%-20s | %-6s | %s\n", target, status, out)
 			} else {
 				errMsg := r.Error
 				if errMsg == "" {
@@ -334,7 +348,41 @@ func handleMultiExec(targets []string, cmd string, timeout int, format string) e
 	}
 
 	if hasFailure {
-		return fmt.Errorf("one or more targets failed")
+		return ExitExecError, fmt.Errorf("one or more targets failed")
 	}
-	return nil
+	for _, target := range resolvedTargets {
+		if result.Results[target] == nil {
+			return ExitExecError, nil
+		}
+	}
+	return multiExecExit(result), nil
+}
+
+// Only command output needs an explicit zero. Keep the shared wire format
+// unchanged, including requests and errors that have no remote process status.
+type commandOutput struct {
+	*Message
+	ExitCode *int `json:"exit_code,omitempty"`
+}
+
+func commandJSON(r *Message) *commandOutput {
+	if r == nil {
+		return nil
+	}
+	out := &commandOutput{Message: r}
+	if r.ExitCode != 0 || (r.OK != nil && *r.OK) {
+		out.ExitCode = &r.ExitCode
+	}
+	return out
+}
+
+func multiCommandJSON(r *Message) any {
+	results := make(map[string]*commandOutput, len(r.Results))
+	for target, msg := range r.Results {
+		results[target] = commandJSON(msg)
+	}
+	return struct {
+		*Message
+		Results map[string]*commandOutput `json:"results"`
+	}{r, results}
 }

@@ -183,6 +183,22 @@ rcx myserver 'docker ps' 15
 
 ---
 
+## Command exit status
+
+By default a completed command can leave the CLI exit status at zero even when the
+remote process fails. For scripts, use `--propagate-exit` with either single-target
+syntax, including `--stream`. The CLI prints the result before exiting with the
+remote status (0–255). A failed reply without a usable process status returns 1.
+Local configuration and relay errors keep their existing exit codes.
+
+For multiple targets, `--propagate-exit` returns 1 if any target fails or is missing,
+in both JSON and table mode. Check each result for the individual code.
+
+In buffered command replies, `ok: true` means the daemon returned a result.
+A successful command also needs `exit_code: 0`. The CLI includes zero explicitly
+even when reading an older reply. Streamed commands report the code in the
+`complete` event. A failure to start a command may have no process status.
+
 ## Multi-Target Execution
 
 This is where remotecmd-cli really shines. Run commands across your fleet in one shot.

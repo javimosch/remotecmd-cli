@@ -113,8 +113,19 @@ func readPipeWithGrace(r io.Reader, grace time.Duration) []byte {
 	}
 }
 
+func finishExec(code int, err error, propagate bool) {
+	if err != nil {
+		failErr(err)
+		return
+	}
+	if propagate && code != 0 {
+		osExit(code)
+	}
+}
+
 func handleExecFlags(args []string) {
 	fs := flag.NewFlagSet("exec", flag.ExitOnError)
+	propagate := fs.Bool("propagate-exit", false, "return the remote exit status (1 for any multi-target failure)")
 	target := fs.String("target", "", "target machine name")
 	cmd := fs.String("cmd", "", "command to execute")
 	timeout := fs.Int("timeout", 30, "command timeout in seconds")
@@ -127,13 +138,13 @@ func handleExecFlags(args []string) {
 	}
 
 	stdinData := readPipedStdin()
-	if err := handleExecWithStdin(*target, *cmd, *timeout, *stream, stdinData); err != nil {
-		failErr(err)
-	}
+	code, err := runExec(*target, *cmd, *timeout, *stream, stdinData)
+	finishExec(code, err, *propagate)
 }
 
 func handleExecSubcommand(args []string) {
 	fs := flag.NewFlagSet("exec", flag.ExitOnError)
+	propagate := fs.Bool("propagate-exit", false, "return the remote exit status (1 for any multi-target failure)")
 	target := fs.String("target", "", "single target machine name")
 	targets := fs.String("targets", "", "comma-separated target names")
 	group := fs.String("group", "", "target group name")
@@ -187,14 +198,12 @@ func handleExecSubcommand(args []string) {
 		if *stream {
 			fmt.Fprintln(os.Stderr, "Warning: --stream is not supported for multi-target; ignoring")
 		}
-		if err := handleMultiExec(targetList, *cmd, *timeout, *format); err != nil {
-			failErr(err)
-		}
+		code, err := runMultiExec(targetList, *cmd, *timeout, *format)
+		finishExec(code, err, *propagate)
 	} else {
 		stdinData := readPipedStdin()
-		if err := handleExecWithStdin(targetList[0], *cmd, *timeout, *stream, stdinData); err != nil {
-			failErr(err)
-		}
+		code, err := runExec(targetList[0], *cmd, *timeout, *stream, stdinData)
+		finishExec(code, err, *propagate)
 	}
 }
 

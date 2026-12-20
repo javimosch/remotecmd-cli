@@ -13,6 +13,8 @@ EXECUTE (multi-target):
   remotecmd-cli exec --targets <t1,t2,...> --cmd <command> [--timeout <s>] [--format json|table]
   remotecmd-cli exec --group <name> --cmd <command> [--timeout <s>] [--format json|table]
 
+  --propagate-exit  Exit with the remote status, or 1 if any of multiple targets failed.
+
 FILE TRANSFER:
   remotecmd-cli cp --target <name> --src <path> --dst <path>  Copy file or directory to remote target
 
